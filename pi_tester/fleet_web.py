@@ -63,6 +63,9 @@ def _progress():
     return out
 
 
+_SECRETS = ("password", "sudo_password", "console_password")   # never sent to the browser
+
+
 def _state():
     out = {"systems": [], "error": None, "check": dict(_check), "choices": CHOICES, "hmc_default": HMC_DEFAULT,
            "tools": os.path.exists(os.path.join(_dir(), "fleet.py"))}
@@ -79,9 +82,11 @@ def _state():
     prog = _progress()
     out["now"] = datetime.datetime.now().timestamp()
     for r in recs:
-        s = {k: v for k, v in r.items() if k != "password"}
+        s = {k: v for k, v in r.items() if k not in _SECRETS}
         s["progress"] = prog.get(r.get("name"))
         s["password"] = bool(r.get("password"))                  # never the password itself
+        for k in _SECRETS[1:]:
+            s[k] = bool(r.get(k))
         try:
             with open(os.path.join(_dir(), "reports", _safe(r.get("name", "")), "latest.json")) as f:
                 rep = json.load(f)
@@ -131,16 +136,19 @@ async def _edit(req, body):
 
 
 async def h_save(req):
-    """JSON {old_name: NAME|null, system: {...}, password?: str, clear_password?: bool}."""
+    """JSON {old_name: NAME|null, system: {...}, password?: str, clear_password?: bool,
+    sudo_password?, console_password?: str, clear_sudo_password?, clear_console_password?: bool}."""
     _guard(req)
     try:
         b = await req.json()
     except ValueError:
         return web.json_response({"error": "not JSON"}, status=400)
     body = {"op": "upsert", "old_name": b.get("old_name"), "system": b.get("system") or {},
-            "clear_password": bool(b.get("clear_password"))}
-    if isinstance(b.get("password"), str) and b["password"] != "":
-        body["password"] = b["password"]
+            "clear_password": bool(b.get("clear_password")),
+            **{"clear_" + k: bool(b.get("clear_" + k)) for k in _SECRETS[1:]}}
+    for k in _SECRETS:                                     # empty = keep the saved one
+        if isinstance(b.get(k), str) and b[k] != "":
+            body[k] = b[k]
     resp = await _edit(req, body)
     if resp.status == 200:
         what = "changed" if b.get("old_name") else "added"

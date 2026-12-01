@@ -9,7 +9,7 @@ import time
 
 from aiohttp import WSMsgType, web
 
-from . import agent, camera, clone, config, fleet_web, i2c_ctrl, io_ctrl, net, redfish, settings, system_view, terminal, uart_hub, wifi_setup
+from . import agent, camera, clone, desktop, mcp, config, fleet_web, i2c_ctrl, io_ctrl, net, redfish, settings, system_view, terminal, uart_hub, wifi_setup
 
 WS_CHUNK = 4096
 PUMP_PERIOD_S = 0.03
@@ -417,6 +417,7 @@ async def h_reboot(req):
 async def _on_startup(app):
     app["pump"] = asyncio.create_task(_pump())
     await agent.start(app)
+    mcp.load()
 
 
 async def _on_shutdown(app):
@@ -460,6 +461,8 @@ def main():
         *wifi_setup.ROUTES,
         *terminal.ROUTES,
         *fleet_web.ROUTES,
+        *mcp.ROUTES,
+        *desktop.ROUTES,
         web.static("/vendor", os.path.join(os.path.dirname(__file__), "web", "vendor")),
     ])
     system_view.extra = lambda: {"console_pages": len(_ws_clients), "uart_streams": _streams,

@@ -38,6 +38,7 @@ pre{white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);borde
 code{font-size:13px}
 form .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px 14px}
 form label{display:flex;flex-direction:column;font-size:13px;color:var(--mut);gap:3px}
+form label[hidden]{display:none}
 form label.wide{grid-column:1/-1}
 form input,form select,form textarea{font:inherit;font-size:14px;color:var(--fg);background:var(--in);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
 form input:invalid{border-color:var(--bad)}
@@ -116,6 +117,11 @@ td.act{min-width:190px}
         <label>User<input name="user" maxlength="60" placeholder="root"></label>
         <label>Password<input name="password" type="password" maxlength="200" autocomplete="new-password" id="pw"></label>
         <label id="clearlbl" hidden><span><input type="checkbox" name="clear_password"> remove the saved password</span></label>
+        <label title="Only when sudo asks for a different password than the login one">Sudo password<input name="sudo_password" type="password" maxlength="200" autocomplete="new-password" id="spw"></label>
+        <label id="sclearlbl" hidden><span><input type="checkbox" name="clear_sudo_password"> remove the saved sudo password</span></label>
+        <label class="con" title="Access=console: fleet.py logs in with these when the console shows login:">Console user<input name="console_user" maxlength="60" placeholder="root"></label>
+        <label class="con" title="Typed once into the console's Password: prompt, never shown or printed">Console password<input name="console_password" type="password" maxlength="200" autocomplete="new-password" id="cpw"></label>
+        <label id="cclearlbl" hidden><span><input type="checkbox" name="clear_console_password"> remove the saved console password</span></label>
         <label>Type<select name="type" data-choices="type"></select></label>
         <label>Profile<select name="profile" data-choices="profile"></select></label>
         <label>Access<select name="access" data-choices="access"></select></label>
@@ -208,7 +214,7 @@ function render(){
     return `<tr class="${editing === s.name ? 'sel' : ''}">
     <td>${esc(s.name)}${s.server ? `<div class="mut">${esc(s.server)}</div>` : ''}</td>
     <td>${esc(s.ip)}:${esc(s.port || 22)}</td><td class="mut">${esc(kind)}</td><td class="act" data-act="${esc(s.name)}"></td><td>${esc(s.user || 'root')}</td>
-    <td>${s.password ? 'set' : '<span class="mut">none</span>'}</td>
+    <td>${s.password ? 'set' : '<span class="mut">none</span>'}${s.sudo_password ? '<div class="mut">+ sudo</div>' : ''}${s.console_password ? `<div class="mut">+ console ${esc(s.console_user)}</div>` : ''}</td>
     <td class="st ${esc(s.status).replace(/ /g, '-')}">${esc(s.status) || '<span class="mut">–</span>'}</td>
     <td class="mut">${esc(s.last)}${s.seconds != null && s.last ? `<div>${s.seconds} s</div>` : ''}</td>
     <td>${esc(s.problem)}</td>
@@ -316,10 +322,15 @@ function openForm(name){
   const f = $('form'); f.reset();
   editing = name || null;
   const s = systems.find(x => x.name === name) || {};
-  for (const el of f.elements) if (el.name && el.type !== 'checkbox' && el.name !== 'password') el.value = s[el.name] ?? '';
+  for (const el of f.elements) if (el.name && el.type !== 'checkbox' && el.type !== 'password') el.value = s[el.name] ?? '';
   if (!name) { f.access.value = 'ssh'; f.profile.value = 'linux'; }
   $('pw').placeholder = name ? (s.password ? 'saved: type to replace' : 'none saved') : "empty = use the Pi's SSH key";
   $('clearlbl').hidden = !(name && s.password);
+  $('spw').placeholder = name && s.sudo_password ? 'saved: type to replace' : 'empty = same as Password';
+  $('sclearlbl').hidden = !(name && s.sudo_password);
+  $('cpw').placeholder = name && s.console_password ? 'saved: type to replace' : 'only if the console asks login:';
+  $('cclearlbl').hidden = !(name && s.console_password);
+  conFields();
   $('ftitle').textContent = name ? `Edit ${name}` : 'Add system';
   msg('fmsg', '');
   $('formcard').hidden = false;
@@ -327,18 +338,29 @@ function openForm(name){
   $('formcard').scrollIntoView({behavior: 'smooth', block: 'nearest'});
   f.elements.name.focus();
 }
+// Console user/password apply to Access=console rows only
+function conFields(){
+  const con = $('form').elements.access.value === 'console';
+  document.querySelectorAll('#form .con').forEach(el => el.hidden = !con);
+  if (!con) $('cclearlbl').hidden = true;
+}
+$('form').elements.access.addEventListener('change', conFields);
 function closeForm(){ $('formcard').hidden = true; editing = null; $('form').reset(); render(); }
 
 $('form').onsubmit = async ev => {
   ev.preventDefault();
   const f = $('form'), system = {};
-  for (const el of f.elements) if (el.name && el.type !== 'checkbox' && el.name !== 'password') system[el.name] = el.value.trim();
-  const body = {old_name: editing, system, clear_password: f.elements.clear_password.checked};
+  for (const el of f.elements) if (el.name && el.type !== 'checkbox' && el.type !== 'password') system[el.name] = el.value.trim();
+  const body = {old_name: editing, system, clear_password: f.elements.clear_password.checked,
+                clear_sudo_password: f.elements.clear_sudo_password.checked,
+                clear_console_password: f.elements.clear_console_password.checked};
   if (f.elements.password.value) body.password = f.elements.password.value;
+  if (f.elements.sudo_password.value) body.sudo_password = f.elements.sudo_password.value;
+  if (f.elements.console_password.value) body.console_password = f.elements.console_password.value;
   $('save').disabled = true;
   try {
     await api('POST', '/api/fleet/systems', body);
-    f.elements.password.value = '';
+    f.elements.password.value = ''; f.elements.sudo_password.value = ''; f.elements.console_password.value = '';
     msg('msg', `${system.name} saved`, 'ok');
     closeForm();
     await load();

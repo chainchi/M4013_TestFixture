@@ -657,6 +657,11 @@ last viewer.
 A chat page (the **Agent** button in the header) for an AI model that runs the
 bench through the same functions as the web page.
 
+The page keeps the whole conversation, but each model call gets only the recent part
+(the last ~40 messages, from the start of a turn; pictures only in the newest 2), so a
+long history full of camera frames doesn't make the gateway fail. An HTML error page
+from the API (e.g. a gateway's 502) is shown as its title.
+
 ![Agent page: chat with the Qwen model, tool calls shown inline, watch rules and alerts on the right](agent.jpg)
 
 **Set up a model:** **Model settings** → name, provider, address, API key,
@@ -857,7 +862,7 @@ Fields that change the checks:
 
 | Column | Values | Effect |
 |---|---|---|
-| Access | `ssh` (default) / `console` | `console`: SSH lands on a serial-console shell (e.g. a GPU host behind its BMC). Commands are typed one at a time, slowly, and cut out between markers; minutes per system, never types credentials |
+| Access | `ssh` (default) / `console` | `console`: SSH lands on a serial-console shell (e.g. a GPU host behind its BMC). Commands are typed one at a time, slowly, and cut out between markers; minutes per system. If the console shows `login:`, fleet.py logs in once with the row's **Console user / Console password** (else CONSOLE LOGIN; refused = CONSOLE AUTH FAILED, not retried) |
 | Profile | `linux` (default) / `gpu-vera` / `bmc-openbmc` | `gpu-vera` adds nvidia-smi, NVLink, driver versions, Xid/GSP/AER and hardware-error kernel logs, PCIe links, NIC, MCTP, boot clock; the full "Hardware Error" log goes to `raw/hwerr.txt` for CPER decoding. `bmc-openbmc` runs the linux set and the HMC survey |
 | Type, Server | `host`/`bmc`, e.g. `tray-07` | link the host and BMC rows of one tray |
 | HMC IP | empty = `172.31.13.251`, `none` = skip | BMC rows (Type `bmc` or Profile `bmc-openbmc`) also read the HMC behind the BMC, through the BMC (Redfish GET only): health, firmware, event logs, dumps, CPER (decoded with NVCPERTool on the Pi when installed), the HMC console; only events new since the previous check are flagged |
@@ -872,7 +877,9 @@ Fields that change the checks:
   mode 600). The page opens through Cloudflare, the cable or the Wi-Fi LAN the
   Pi has joined (never from the Wi-Fi setup network), the same rule as the terminal.
   Passwords are never sent back to the browser, printed, exported or
-  written to reports. An older `systems.xlsx` is moved into the list once
+  written to reports. **Sudo password** (optional) is for systems whose sudo
+  asks for a different password than the login one; `fleet.py run --sudo`
+  uses it, else the Password. An older `systems.xlsx` is moved into the list once
   (kept as `systems.xlsx.imported`).
 - **On the Pi:** `~/fleet/fleet.py list | check | run | collect | note | forget`
   (`fleet.py -h`), reports in `~/fleet/reports/<name>/`. Host keys are
@@ -881,6 +888,62 @@ Fields that change the checks:
 - **Not in git:** NVIDIA tools and documents (NVCPERTool, NVOnline) and the
   notes taken from them (`~/fleet/gpu-notes.md`) stay on the Pi only.
   `tools/fleet/mkcper.py` rebuilds CPER records from the kernel log for decoding.
+
+### 15. MCP server for outside AIs (`/mcp`)
+
+Other AI tools (Claude Code, Claude Desktop, Cursor, VS Code, ...) can use the bench
+through the [Model Context Protocol](https://modelcontextprotocol.io), with the same
+tools as the Pi's own agent plus `fleet_status`.
+
+- **Turn on:** Settings → AI access → **MCP server…** → Server: On. A bearer token is
+  made on the Pi; **Show / Copy** it there (it is never in the repo or the journal).
+  **New** replaces it and disconnects every client.
+- **Read-only by default:** `get_status`, `i2c_scan`, `i2c_transfer` (reads only),
+  `uart_read`, `redfish_request` (GET only), `camera_snapshot`, `wait`, `fleet_status`.
+  **Changes: Ask me each time** adds `set_gpio`, `set_pwm`, `uart_send`, I2C writes and
+  Redfish POST/PATCH/DELETE; **Shell: Ask** adds `shell`. Each such call shows an
+  *outside AI wants to run ...* card on the [AI agent](http://192.168.10.2/agent) page
+  and waits up to 10 min for Approve/Deny (the agent's own auto-approve does not apply).
+- **Ask agent** (own switch, off by default) adds `ask_agent`: the outside AI sends a
+  message to the Pi's own agent (its model and tools) and gets the final reply. The
+  message shows on /agent tagged *from an outside AI over MCP*; every change the agent
+  makes for it asks for Approve even when the agent's auto-approve is on; it cannot add
+  or remove watch rules; at most 20 messages per hour (each uses the agent's API quota).
+- **Where from:** only Cloudflare, the Ethernet cable or the Pi's Wi-Fi LAN (never
+  the setup hotspot), always with the token.
+- **Through Cloudflare** Access sends non-browser clients to the login page, so make a
+  service token (Zero Trust → Access → Service credentials) and add a *Service Auth*
+  policy to the pi-tester application. The client then sends its two headers too:
+
+  ```
+  claude mcp add --transport http pi-tester https://pi-tester.dona-anna.com/mcp \
+    --header "Authorization: Bearer <token>" \
+    --header "CF-Access-Client-Id: <id>" --header "CF-Access-Client-Secret: <secret>"
+  ```
+
+  On the cable or the Wi-Fi LAN only the token is needed:
+  `claude mcp add --transport http pi-tester http://192.168.10.2/mcp --header "Authorization: Bearer <token>"`.
+  The **Copy setup command** button fills in the token for you.
+- **Seen on:** the System page (*MCP server* block under the AI agent: connected
+  clients, last call, waiting approvals), Settings → MCP server (recent calls), and
+  the journal (`journalctl -u pi-tester | grep mcp`: every call with its arguments).
+- A `tools/call` answers as an SSE stream with keep-alives every 15 s, so a call that
+  waits for approval is not cut by Cloudflare's 100 s limit.
+
+### 16. Remote desktop in the browser (`/desktop`)
+
+The **Desktop** button on the main page opens the Pi's graphical desktop (XFCE on a
+virtual display `:1`) in a new tab, using noVNC.
+
+- `/desktop` serves noVNC from the `novnc` package. `/desktop/ws` passes its WebSocket
+  straight to the VNC server at `127.0.0.1:5901`; `websockify` is not needed.
+- It uses the same access rule as the Terminal: the Cloudflare login, the Ethernet
+  cable or the Wi-Fi LAN, never the setup hotspot. Opening and closing a session is
+  logged (`journalctl -u pi-tester | grep desktop`).
+- **Needs:** `tigervnc-standalone-server`, `novnc` and `xfce4`, plus a VNC server on
+  `:1` (`pi-vnc.service`).
+- **Keep the VNC server local only (`-localhost yes`).** The desktop is a full shell
+  with sudo, so the page's access rule must be the only way in.
 
 ## Project layout
 
@@ -900,6 +963,8 @@ pi_tester/
   system_view.py  /system page data (/api/system)
   wifi_setup.py   Wi-Fi setup mode: setup network, captive page, DNS
   clone.py        Settings -> clone the system disk to a card in a USB reader
+  mcp.py          MCP server (/mcp) for outside AI tools, Settings -> MCP server
+  desktop.py      remote desktop page (/desktop): noVNC + WebSocket to VNC :1
   terminal.py     web terminal: shared tmux session over a WebSocket
   fleet_web.py    /fleet page: workbook upload/download, health check, reports
   web_server.py   REST API, WebSocket consoles, UART streams (aiohttp)
@@ -973,6 +1038,8 @@ docs/API.md       HTTP API reference
 | Agent with a real OpenAI-compatible model (Qwen) | ✅ |
 | Agent with a real Claude key | ⬜ waiting for a key |
 | System page: live diagram, events, PSU readout, LM75, fits the window | ✅ |
+| MCP server: token, read tools, image result, write refusal, SSE, session expiry, through Cloudflare with a service token, Claude Code connected | ✅ |
+| MCP `ask_agent` → Pi agent | ✅ message delivered and error returned; model answer not yet seen (foxagent 502) |
 | Wi-Fi setup mode: setup network, DNS + portal redirect, wrong network falls back, saved network joined, service restart cleans up | ✅ incl. iPhone: join, page, save, rejoin in 12 s |
 | Setup button GPIO26: 3 s hold starts setup mode, short tap ignored, ACT LED blinks | ✅ real button |
 | Web terminal: shared tmux session, typing and output over the WebSocket, pirun.sh into the same session, opens from the Wi-Fi LAN, setup network refused (403) | ✅ also in a browser through Cloudflare |

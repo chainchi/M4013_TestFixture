@@ -14,7 +14,7 @@ from collections import Counter, deque
 
 from aiohttp import web
 
-from . import agent, camera, config, fleet_web, i2c_ctrl, io_ctrl, net, settings, terminal, uart_hub
+from . import agent, camera, config, fleet_web, i2c_ctrl, io_ctrl, mcp, net, settings, terminal, uart_hub
 
 _PAGE = os.path.join(os.path.dirname(__file__), "web", "system.html")
 _STARTED = time.time()
@@ -304,6 +304,7 @@ async def h_api(req):
         **_bench(),
         "camera": await asyncio.to_thread(camera.cam.status),
         "agent": _agent(),
+        "mcp": mcp.summary(),
         "web": extra(),
         "fleet": (await asyncio.to_thread(_cached, "fleet", 1.5, _fleet)) if terminal.allowed(req) else {"hidden": True},
     }, headers={"Cache-Control": "no-store"})

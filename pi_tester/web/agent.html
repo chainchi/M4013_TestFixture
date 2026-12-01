@@ -159,7 +159,8 @@ function showResult(b){
 }
 function note(t,level){add(div('note '+(level||''),esc(t)));}
 function approval(a){
-  const el=div('appr',`<div><b>Approve?</b> the agent wants to run <b>${esc(a.tool)}</b>
+  const ext=String(a.source||'').startsWith('mcp:');
+  const el=div('appr',`<div><b>Approve?</b> ${ext?'<b>outside AI</b> '+esc(a.source.slice(4))+' (over MCP, directly or through the agent)':'the agent'} wants to run <b>${esc(a.tool)}</b>
     <span class="src">${a.source==='watch'?'(from a watch rule)':''} ${esc(a.time)}</span></div>
     <pre>${esc(a.tool==='shell'?'$ '+a.input.command:JSON.stringify(a.input,null,1))}</pre>
     <button onclick="answer('${a.id}',true)">Approve</button> <button class="sec" onclick="answer('${a.id}',false)">Deny</button>`);

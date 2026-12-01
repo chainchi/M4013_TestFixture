@@ -20,7 +20,9 @@ results (Status, Last check, Flags, CPER, Summary) are written back into it.
 
 Access "console": SSH lands on a serial console (a shell with no login), as on
 the GPU trays. Commands are then typed into that shell one at a time, slowly,
-between echo markers; credentials are never typed into a console.
+between echo markers. If the console shows a login prompt, fleet.py logs in with the
+row's own Console user / Console password (once; a refused login stops with CONSOLE
+AUTH FAILED), else it stops with CONSOLE LOGIN.
 
 BMC rows (Type bmc or Profile bmc-openbmc) also read the HMC behind the BMC,
 through the BMC, with Redfish GET requests only.
@@ -123,6 +125,7 @@ def _dirname(name):
 
 # input fields: (key, Excel export header)
 FIELDS = [("name", "Name"), ("ip", "IP"), ("port", "Port"), ("user", "User"), ("access", "Access"),
+          ("console_user", "Console user"),
           ("profile", "Profile"), ("type", "Type"), ("server", "Server"), ("hmc", "HMC IP"),
           ("rack", "Rack/Slot"), ("stage", "Stage"), ("timeout", "Timeout"), ("expected_gpus", "Expected GPUs"),
           ("expected_pcie", "Expected PCIe"), ("expected_nvlink", "Expected NVLink"),
@@ -227,7 +230,7 @@ def clean(d):
     for k, ok in CHOICES.items():
         if r[k] not in ok:
             raise ValueError(f"{k}: one of {', '.join(x or '(empty)' for x in ok)}")
-    for k in ("server", "rack", "expected_pcie", "expected_fw", "user"):
+    for k in ("server", "rack", "expected_pcie", "expected_fw", "user", "console_user"):
         if len(r[k]) > 60:
             raise ValueError(f"{k}: at most 60 characters")
     r["problem"] = r["problem"][:500]
@@ -245,6 +248,8 @@ def _runtime(rec):
     nvl = str(rec.get("expected_nvlink") or "").lower()
     return {"name": rec["name"], "ip": rec.get("ip", ""), "port": _toi(rec.get("port")) or 22,
             "user": rec.get("user") or "root", "password": rec.get("password") or "",
+            "sudo_password": rec.get("sudo_password") or "",
+            "console_user": rec.get("console_user") or "", "console_password": rec.get("console_password") or "",
             "access": access, "profile": rec.get("profile") or "linux", "type": (rec.get("type") or "").lower(),
             "server": rec.get("server", ""), "rack": rec.get("rack", ""), "stage": (rec.get("stage") or "").upper(),
             "hmc": "" if hmc.lower() in ("none", "no", "-", "skip") else hmc or HMC_DEFAULT,
@@ -284,7 +289,9 @@ def write_back(updates):
 def cmd_edit():
     """stdin JSON from the web page:
     {"op": "upsert", "old_name": NAME|null, "system": {...}, "password": "..." (absent = keep),
-     "clear_password": bool}  or  {"op": "delete", "name": NAME}."""
+     "clear_password": bool, "sudo_password" / "console_password": "..." (absent = keep),
+     "clear_sudo_password" / "clear_console_password": bool}
+    or  {"op": "delete", "name": NAME}."""
     req = json.load(sys.stdin)
     with _Locked():
         recs = _read_store()
@@ -314,7 +321,12 @@ def cmd_edit():
             rec["password"] = ""
         elif req.get("password") is not None:
             rec["password"] = str(req["password"])[:200]
-        if prev and any(str(prev.get(k, "")) != str(new[k]) for k in ("ip", "port", "user", "access")):
+        for k in ("sudo_password", "console_password"):     # optional secrets: absent = keep
+            if req.get("clear_" + k):
+                rec.pop(k, None)
+            elif req.get(k) is not None:
+                rec[k] = str(req[k])[:200]
+        if prev and any(str(prev.get(k, "")) != str(new[k]) for k in ("ip", "port", "user", "access", "console_user")):
             rec.update(status="", flags="", cper="")      # login changed: the old result no longer applies
         if old:
             recs[names.index(old)] = rec
@@ -334,10 +346,11 @@ def export_xlsx(path):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Systems"
-    head = [h for _, h in FIELDS] + ["Password set"] + list(RESULTS)
+    head = [h for _, h in FIELDS] + ["Password set", "Sudo password set", "Console password set"] + list(RESULTS)
     ws.append(head)
     for r in recs:
-        ws.append([r.get(k, "") for k, _ in FIELDS] + ["yes" if r.get("password") else ""] +
+        ws.append([r.get(k, "") for k, _ in FIELDS] + ["yes" if r.get("password") else "", "yes" if r.get("sudo_password") else "",
+                  "yes" if r.get("console_password") else ""] +
                   [r.get(k, "") for k in RESULTS.values()])
     for i, h in enumerate(head, 1):
         ws.column_dimensions[get_column_letter(i)].width = 60 if h in ("Flags", "Summary") else max(9, len(h) + 2)
@@ -364,7 +377,11 @@ def connect(s):
 
 
 class ConsoleLogin(Exception):
-    """The serial console shows a login/password prompt; we never type credentials there."""
+    """The serial console shows a login/password prompt and the row has no Console user/password."""
+
+
+class ConsoleAuthFailed(Exception):
+    """fleet.py typed the row's Console user/password once and the console refused them."""
 
 
 class SSHSession:
@@ -408,15 +425,56 @@ class ConsoleSession:
     console = True
     CHUNK, GAP = 32, 0.1                            # ~320 characters per second
 
-    def __init__(self, c):
-        self.c, self.n = c, 0
+    _PROMPT = re.compile(r"(login|password)\s*:$", re.I)
+
+    def __init__(self, c, user="", password=""):
+        self.c, self.n, self.secret, self.logged_in = c, 0, password, False
         self.ch = c.invoke_shell(term="dumb", width=250, height=50)
         text = self._read_for(3.0)
-        self._send("\r")
+        self._send("\r")                            # a serial console shows nothing until a key is sent
         text += self._read_for(2.0)
+        last = self._last(text)
+        if self._PROMPT.search(last):
+            if not (user and password):
+                raise ConsoleLogin(last[-60:])
+            self._login(user, password, last)
+
+    def _last(self, text):
         lines = [l.strip() for l in self._clean(text).split("\n") if l.strip()]
-        if lines and re.search(r"(login|password)\s*:$", lines[-1], re.I):
-            raise ConsoleLogin(lines[-1][-60:])
+        return lines[-1] if lines else ""
+
+    def _until(self, pattern, secs):
+        """Read until the last line matches pattern (-> that line) or secs pass (-> None)."""
+        end, buf = time.monotonic() + secs, ""
+        while time.monotonic() < end:
+            d = self._recv()
+            if d:
+                buf += d
+                last = self._last(buf)
+                if re.search(pattern, last, re.I):
+                    return last
+            else:
+                time.sleep(0.1)
+        return None
+
+    def _login(self, user, password, last):
+        """Type the row's own console login, once. A login prompt does not echo the
+        password, and it is scrubbed from every output anyway (run)."""
+        if re.search(r"password\s*:$", last, re.I):  # a half-finished login: abandon it first
+            self._send("\r")
+            if not self._until(r"login\s*:$", 15):
+                raise ConsoleLogin(last[-60:])
+        self._send(user + "\r")
+        if not self._until(r"password\s*:$", 15):
+            raise ConsoleAuthFailed("no Password: prompt after the Console user")
+        self._send(password + "\r")
+        # a shell prompt (# $ >) means in; a new login: or "Login incorrect" means refused
+        got = self._until(r"([#$>]$|login\s*:$|incorrect)", 30)
+        if got is None or re.search(r"(login\s*:$|incorrect)", got, re.I):
+            raise ConsoleAuthFailed("the console refused the Console user/password"
+                                    if got else "no shell prompt within 30 s after the login")
+        self.logged_in = True
+        self._read_for(1.0)                          # the rest of the motd
 
     @staticmethod
     def _clean(t):
@@ -467,7 +525,7 @@ class ConsoleSession:
             me = e.search(txt)
             if me:
                 mb = b.search(txt, 0, me.start())
-                return int(me.group(1)), txt[mb.end() if mb else 0:me.start()].strip("\n")
+                return int(me.group(1)), self._scrub(txt[mb.end() if mb else 0:me.start()].strip("\n"))
         try:
             self._send("\x03")                      # Ctrl-C the command, back to the prompt
             self._read_for(2.0)
@@ -476,9 +534,18 @@ class ConsoleSession:
         txt = self._clean(buf)
         mb = b.search(txt)
         part = txt[mb.end():].strip("\n") if mb else ""
-        return 124, (part + "\n" if part else "") + f"(timed out after {timeout}s on the console)"
+        return 124, self._scrub((part + "\n" if part else "") + f"(timed out after {timeout}s on the console)")
+
+    def _scrub(self, t):
+        return t.replace(self.secret, "********") if self.secret else t
 
     def close(self):
+        try:
+            if self.logged_in:                       # leave the console logged out, as it was found
+                self._send("exit\r")
+                time.sleep(0.5)
+        except OSError:
+            pass
         try:
             self.ch.close()
         finally:
@@ -490,7 +557,7 @@ def open_session(s):
     if s["access"] != "console":
         return SSHSession(c)
     try:
-        return ConsoleSession(c)
+        return ConsoleSession(c, s["console_user"], s["console_password"])
     except Exception:
         c.close()
         raise
@@ -499,8 +566,10 @@ def open_session(s):
 def classify(err):
     import paramiko
     if isinstance(err, ConsoleLogin):
-        return "CONSOLE LOGIN", (f"the console shows a login prompt ('{err}'); fleet.py never types credentials "
-                                 "into a console: log in there yourself, or use Access=ssh")
+        return "CONSOLE LOGIN", (f"the console shows a login prompt ('{err}'): fill in Console user and "
+                                 "Console password on /fleet, or log in there yourself")
+    if isinstance(err, ConsoleAuthFailed):
+        return "CONSOLE AUTH FAILED", f"{err}: check Console user/password on /fleet (not retried)"
     if isinstance(err, paramiko.AuthenticationException):
         return "AUTH FAILED", "login refused: check User/Password"
     if isinstance(err, paramiko.BadHostKeyException):
@@ -1076,7 +1145,7 @@ def cmd_check(names, workers):
 
     def work(s):
         rep = check_one(s, stamp)
-        if rep.get("status") not in ("AUTH FAILED", "UNREACHABLE", "HOST KEY CHANGED", "ERROR", "CONSOLE LOGIN", "HUNG"):
+        if rep.get("status") not in ("AUTH FAILED", "UNREACHABLE", "HOST KEY CHANGED", "ERROR", "CONSOLE LOGIN", "CONSOLE AUTH FAILED", "HUNG"):
             progress(s["name"], stage="save", step="writing the report")
         path = save_report(rep)
         ok = rep["status"] in ("OK", "WARN")
@@ -1105,6 +1174,19 @@ def cmd_check(names, workers):
     print(f"\n{len(reports)} checked, {bad} need a look. Results saved in the list ({STORE})")
 
 
+SUDO_PW = os.path.join(FLEET_DIR, "sudo_pw.json")
+
+
+def sudo_password(name):
+    """Optional per-system sudo password ({"NAME": "pw"}, mode 600, written by the user) for
+    systems whose sudo password differs from the login one. Never printed."""
+    try:
+        d = json.load(open(SUDO_PW))
+    except (OSError, ValueError):
+        return None
+    return next((v for k, v in d.items() if k.lower() == name.lower() and v), None)
+
+
 def _one_command(name, cmd, sudo, kind="run"):
     """-> (system, exit code, output) for run / collect."""
     rows = load()
@@ -1113,9 +1195,10 @@ def _one_command(name, cmd, sudo, kind="run"):
     if sudo and s["access"] == "console":
         print("fleet: console session: no sudo, the command runs as the console's user", file=sys.stderr)
     elif sudo and s["user"] != "root":
-        if not s["password"]:
-            die("--sudo needs the Password column filled in")
-        pw = s["password"]
+        # the form's Sudo password, else the old sudo_pw.json entry, else the login password
+        pw = s["sudo_password"] or sudo_password(s["name"]) or s["password"]
+        if not pw:
+            die("--sudo needs the Sudo password or Password field filled in")
     label = ("sudo " if sudo else "") + " ".join(cmd.split())[:80]
     progress(s["name"], reset=True, kind=kind, stages=["connect", kind], stage="connect", state="active",
              step=label, started=time.time())

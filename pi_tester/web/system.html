@@ -176,7 +176,8 @@ try { big = localStorage.getItem('sysBig') !== '0'; } catch (e) {}
 const ST = {ok:['✓', 'OK'], act:['⇄', 'Busy'], warn:['!', 'Check'], bad:['✕', 'Down'], idle:['–', 'Off']};
 
 // ---------- layout ----------
-const L = 20, P = 290, R = 1110;
+// bench devices sit in a row under the board; fleet systems stack in a column on the right
+const L = 20, P = 290, DEV_Y = 945, FX = 1145;
 const NODES = {
   lan:     {x:L, y:190, w:230, h:100, t:'LAN clients'},
   wifiap:  {x:L, y:305, w:230, h:100, t:'Wi-Fi network'},
@@ -189,19 +190,22 @@ const NODES = {
   redfish: {x:310, y:690, w:180, h:100, t:'Redfish client', href:'/'},
   web:     {x:560, y:205, w:220, h:160, t:'Web server', href:'/'},
   agent:   {x:560, y:520, w:220, h:160, t:'AI agent', href:'/agent'},
-  io:      {x:840, y:165, w:210, h:110, t:'GPIO / PWM', href:'/'},
-  i2c:     {x:840, y:290, w:210, h:150, t:'I2C master', href:'/'},
-  uart:    {x:840, y:455, w:210, h:125, t:'UART hub', href:'/'},
-  cam:     {x:840, y:600, w:210, h:110, t:'Camera capture', href:'/camera'},
-  leds:    {x:R, y:150, w:275, h:130, t:'Bench LEDs', href:'/', art:true},
-  eeprom:  {x:R, y:292, w:275, h:72,  t:'EEPROM 24C02', href:'/'},
-  lm75:    {x:R, y:376, w:275, h:72,  t:'LM75 temp sensor', href:'/'},
-  psu:     {x:R, y:460, w:275, h:168, t:'PSU simulator', href:'/', art:true},
-  uartdev: {x:R, y:640, w:275, h:118, t:'USB-serial adapters', href:'/', art:true},
-  camdev:  {x:R, y:770, w:275, h:92,  t:'USB camera', href:'/camera'},
-  fleet:   {x:840, y:725, w:210, h:120, t:'Fleet checker', href:'/fleet'},
+  fleet:   {x:840, y:165, w:210, h:120, t:'Fleet checker', href:'/fleet'},
+  io:      {x:840, y:300, w:210, h:110, t:'GPIO / PWM', href:'/'},
+  i2c:     {x:840, y:425, w:210, h:150, t:'I2C master', href:'/'},
+  uart:    {x:840, y:590, w:210, h:125, t:'UART hub', href:'/'},
+  cam:     {x:840, y:730, w:210, h:110, t:'Camera capture', href:'/camera'},
+  camdev:  {x:20,   y:DEV_Y, w:200, h:92,  t:'USB camera', href:'/camera'},
+  uartdev: {x:234,  y:DEV_Y, w:275, h:118, t:'USB-serial adapters', href:'/', art:true},
+  psu:     {x:523,  y:DEV_Y, w:275, h:168, t:'PSU simulator', href:'/', art:true},
+  lm75:    {x:812,  y:DEV_Y, w:200, h:72,  t:'LM75 temp sensor', href:'/'},
+  eeprom:  {x:1026, y:DEV_Y, w:200, h:72,  t:'EEPROM 24C02', href:'/'},
+  leds:    {x:1240, y:DEV_Y, w:275, h:130, t:'Bench LEDs', href:'/', art:true},
+  mcp:     {x:560, y:760, w:220, h:110, t:'MCP server (outside AIs)', href:'/agent'},
 };
-// [from, side, to, side, which way "forward" goes: 'in' = toward the Pi, 'out' = away from it]
+// [from, side, to, side, which way "forward" goes: 'in' = toward the Pi, 'out' = away from it, route]
+// route {lane:k}: right into the gutter beside the board, down, then along the gap under it
+// (top driver = outer lane = rightmost device, so the lines never cross); {trunk:x}: shared vertical bus
 const EDGES = {
   'lan-eth0':     ['lan','r','eth0','l','in'],
   'wifiap-wlan0': ['wifiap','r','wlan0','l','in'],
@@ -213,20 +217,21 @@ const EDGES = {
   'cfd-web':      ['cfd','r','web','l','in'],
   'web-agent':    ['web','b','agent','t','out'],
   'agent-redfish':['agent','b','redfish','r','out'],
+  'web-fleet':    ['web','r','fleet','l','out'],
   'web-io':       ['web','r','io','l','out'],
   'web-i2c':      ['web','r','i2c','l','out'],
   'web-uart':     ['web','r','uart','l','out'],
   'web-cam':      ['web','r','cam','l','out'],
-  'io-leds':      ['io','r','leds','l','out'],
-  'i2c-eeprom':   ['i2c','r','eeprom','l','out'],
-  'i2c-lm75':     ['i2c','r','lm75','l','out'],
-  'i2c-psu':      ['i2c','r','psu','l','out'],
-  'uart-uartdev': ['uart','r','uartdev','l','out'],
-  'cam-camdev':   ['cam','r','camdev','l','out'],
-  'web-fleet':    ['web','r','fleet','l','out'],
+  'io-leds':      ['io','r','leds','t','out',{lane:5}],
+  'i2c-eeprom':   ['i2c','r','eeprom','t','out',{lane:4}],
+  'i2c-lm75':     ['i2c','r','lm75','t','out',{lane:3}],
+  'i2c-psu':      ['i2c','r','psu','t','out',{lane:2}],
+  'uart-uartdev': ['uart','r','uartdev','t','out',{lane:1}],
+  'cam-camdev':   ['cam','r','camdev','t','out',{lane:0}],
+  'agent-mcp':    ['agent','b','mcp','t','in'],
 };
-const BUBBLE = {'lan-eth0':.45, 'wifiap-wlan0':.45, 'i2c-psu':.55, 'uart-uartdev':.5, 'cam-camdev':.5, 'llm-agent':.3};
-const SPREAD = {web_r:[-60,-30,0,30,60], web_l:[-50,0,50], i2c_r:[-40,0,40]};
+const BUBBLE = {'lan-eth0':.45, 'wifiap-wlan0':.45, 'i2c-psu':.85, 'uart-uartdev':.85, 'cam-camdev':.85, 'llm-agent':.3};
+const SPREAD = {agent_b:[-40,40], web_r:[-60,-30,0,30,60], web_l:[-50,0,50], i2c_r:[-40,0,40]};
 
 function anchor(n, side, o){
   return side === 'r' ? [n.x + n.w, n.y + n.h/2 + o] : side === 'l' ? [n.x, n.y + n.h/2 + o]
@@ -235,11 +240,12 @@ function anchor(n, side, o){
 function edgePaths(){
   const used = {}, out = {};
   for (const id in EDGES){
-    const [a, sa, b, sb] = EDGES[id];
+    const [a, sa, b, sb, , route] = EDGES[id];
     const ka = a + '_' + sa, kb = b + '_' + sb;
     used[ka] = (used[ka] || 0) + 1; used[kb] = (used[kb] || 0) + 1;
     const oa = (SPREAD[ka] || [])[used[ka] - 1] || 0, ob = (SPREAD[kb] || [])[used[kb] - 1] || 0;
     const p = anchor(NODES[a], sa, oa), q = anchor(NODES[b], sb, ob);
+    if (route){ out[id] = routed(p, q, route); continue; }
     const dx = Math.max(40, Math.abs(q[0] - p[0]) / 2), dy = Math.max(40, Math.abs(q[1] - p[1]) / 2);
     const c1 = sa === 'r' ? [p[0] + dx, p[1]] : sa === 'b' ? [p[0], p[1] + dy] : [p[0] - dx, p[1]];
     const c2 = sb === 'l' ? [q[0] - dx, q[1]] : sb === 't' ? [q[0], q[1] - dy] : [q[0] + dx, q[1]];
@@ -248,14 +254,27 @@ function edgePaths(){
   return out;
 }
 
+function routed([px, py], [qx, qy], rt){
+  const r = 6;
+  if (rt.trunk !== undefined){                     // across to the bus, along it, then into the block
+    const tx = rt.trunk, d = qy - py, s = Math.sign(d);
+    if (Math.abs(d) < 2 * r) return `M${px},${py} C${tx},${py} ${tx},${qy} ${qx},${qy}`;
+    return `M${px},${py} H${tx - r} Q${tx},${py} ${tx},${py + s * r} V${qy - s * r} Q${tx},${qy} ${tx + r},${qy} H${qx}`;
+  }
+  const gx = 1088 + rt.lane * 6, gy = 892 + rt.lane * 6, s = qx < gx ? -1 : 1;
+  return `M${px},${py} H${gx - r} Q${gx},${py} ${gx},${py + r} V${gy - r} Q${gx},${gy} ${gx + s * r},${gy}`
+       + ` H${qx - s * r} Q${qx},${gy} ${qx},${gy + r} V${qy}`;
+}
+
 const TILES = ['cpu', 'temp', 'mem', 'load', 'eth', 'wifi'];
 const TILE_NAME = {cpu:'CPU', temp:'Chip temp', mem:'Memory', load:'Load', eth:'Wired traffic', wifi:'Wi-Fi traffic'};
 let ui;
 const hist = {cpu:[], temp:[], mem:[], load:[], eth:[], wifi:[]};
 const MAXDOTS = 5;
 
-// fleet systems: one block each in rows under the board (ids fl:0, fl:1, ...)
-const FL_Y = 915, FL_W = 262, FL_H = 132, FL_GAP = 14, FL_PER_ROW = 5;
+// fleet systems: one block each, stacked in a column right of the board (ids fl:0, fl:1, ...);
+// past FL_PER_COL a new column starts further right and the diagram widens
+const FL_Y = 150, FL_W = 370, FL_H = 132, FL_GAP = 14, FL_PER_COL = 5;
 let fleetNames = [], fleetNodesKey = null;
 function syncFleetNodes(f){
   const names = f && !f.hidden ? f.systems.map(m => m.name) : [];
@@ -265,24 +284,24 @@ function syncFleetNodes(f){
   for (const id of Object.keys(NODES)) if (id.startsWith('fl:')) delete NODES[id];
   for (const id of Object.keys(EDGES)) if (id.startsWith('fleet-fl:')) delete EDGES[id];
   names.forEach((name, i) => {
-    const row = Math.floor(i / FL_PER_ROW), col = i % FL_PER_ROW;
-    NODES['fl:' + i] = {x:L + col * (FL_W + FL_GAP), y:FL_Y + row * (FL_H + 18), w:FL_W, h:FL_H, t:name, href:'/fleet'};
-    EDGES['fleet-fl:' + i] = ['fleet','b','fl:' + i,'t','out'];
+    const col = Math.floor(i / FL_PER_COL), row = i % FL_PER_COL, x = FX + col * (FL_W + FL_GAP);
+    NODES['fl:' + i] = {x, y:FL_Y + row * (FL_H + FL_GAP), w:FL_W, h:FL_H, t:name, href:'/fleet'};
+    EDGES['fleet-fl:' + i] = ['fleet','r','fl:' + i,'l','out',{trunk:x - 13}];
   });
   build();
 }
 
 function build(){
   svg.innerHTML = '';
-  const rows = Math.ceil(fleetNames.length / FL_PER_ROW);
-  svg.setAttribute('viewBox', `8 14 1386 ${rows ? FL_Y - 14 + rows * (FL_H + 18) + 6 : 872}`);
+  const cols = Math.max(1, Math.ceil(fleetNames.length / FL_PER_COL));
+  svg.setAttribute('viewBox', `8 14 ${FX + cols * (FL_W + FL_GAP) - 4} ${DEV_Y + 168 + 8 - 14}`);
   svg.classList.toggle('big', big);
   document.body.classList.toggle('big', big);
   $('sizeB').textContent = 'Text: ' + (big ? 'Large' : 'Normal');
   ui = {nodes:{}, edges:{}, tiles:{}};
   el('text', {x:L, y:big ? 170 : 172, class:'coltitle'}, null, 'NETWORK SIDE');
-  el('text', {x:R, y:132, class:'coltitle'}, null, 'WIRED TO THE BENCH');
-  if (fleetNames.length) el('text', {x:L, y:FL_Y - 12, class:'coltitle'}, null, 'FLEET · SYSTEMS UNDER TEST');
+  el('text', {x:L, y:DEV_Y - 10, class:'coltitle'}, null, 'WIRED TO THE BENCH');
+  if (fleetNames.length) el('text', {x:FX, y:FL_Y - 12, class:'coltitle'}, null, 'FLEET · SYSTEMS UNDER TEST');
   el('rect', {x:P, y:20, width:790, height:860, rx:18, class:'board'});
   ui.boardTitle = el('text', {x:P + 20, y:46, class:'boardtitle'}, null, 'Raspberry Pi 5');
   TILES.forEach((k, i) => {
@@ -628,6 +647,17 @@ function render(s){
     a.auto_approve ? 'approvals OFF' : 'asks before changes',
     'shell: ' + a.shell_mode,
     `watches ${a.watches_on} · alerts ${a.alerts}`]);
+  const m = s.mcp || {}, mAgo = m.last ? agoF(s.time - m.last.t) + ' ago' : '';
+  const mRecent = m.last && s.time - m.last.t < 5;
+  setNode('mcp', !m.enabled ? 'idle' : m.waiting ? 'warn' : mRecent ? 'act' : 'ok',
+    !m.enabled ? 'off' : m.waiting ? 'waiting for you' : m.sessions ? `${m.sessions} connected` : 'no AI connected',
+    m.enabled ? ['!' + (m.writes === 'ask' ? 'changes: ask each time' : 'read-only') + (m.shell ? ' · shell: ask' : '') + (m.agent ? ' · ask agent' : ''),
+                 m.last ? `${m.last.tool} → ${m.last.result}, ${mAgo}` : 'no calls yet',
+                 `${m.calls} calls · ${m.denied} denied · ${m.refused} refused`]
+              : ['turn on in Settings → MCP server'],
+    m.enabled ? [(m.clients || []).join(String.fromCharCode(10)) || 'no AI connected', m.last ? `last: ${m.last.client}: ${m.last.tool} → ${m.last.result}, ${mAgo}` : ''].filter(Boolean).join(String.fromCharCode(10)) : '');
+  setEdge('agent-mcp', m.enabled ? 'ok' : '', mRecent ? 6 : 0, mRecent ? 6 : 0,
+    m.waiting ? 'approve on /agent' : '', 'outside AIs call the same bench tools as the agent');
   const d = n.dut;
   const dst = d.reachable == null ? 'idle' : d.reachable ? 'ok' : 'bad';
   setNode('bmc', dst, d.host ? (d.reachable ? `answers in ${d.ms} ms` : 'not answering') : 'not set up', d.host ? ['!' + d.host + ':' + d.port] : []);

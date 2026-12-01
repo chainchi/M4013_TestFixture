@@ -31,6 +31,10 @@ tester speaks to the DUT (see `/api/redfish` below).
 | GET | `/api/clone` | - | System disk, cards it can be cloned to, clone progress and log |
 | POST | `/api/clone/start` | `{"dev":"/dev/sdb","confirm":"sdb"}` | Erase that card and clone the system disk to it |
 | POST | `/api/clone/cancel` | `{}` | Stop a running clone |
+| POST | `/mcp` | JSON-RPC 2.0 (MCP) | MCP server for outside AI tools (Streamable HTTP; `Authorization: Bearer <token>`; off until enabled) |
+| GET | `/api/mcp` | - | MCP settings, token, connected clients, recent calls (Cloudflare, cable or Wi-Fi LAN only) |
+| POST | `/api/mcp` | `{"enabled":true,"writes":"off"\|"ask","shell":false,"new_token":true}` | Change MCP settings / make a new token |
+| GET | `/desktop` | - | Remote desktop (noVNC page); `/desktop/ws` = WebSocket to VNC :1 (Cloudflare, cable or Wi-Fi LAN only) |
 | GET  | `/api/camera` | – | USB camera: `present`, `name`, `format`, `running`, `width`, `height`, `fps`, `viewers` |
 | GET  | `/api/camera/stream[?fps=5]` | – | Live MJPEG video (`<img src=...>`), optional rate cap 1–30; max 4 at once |
 | GET  | `/api/camera/snapshot` | – | One JPEG frame (`curl -o pic.jpg`) |

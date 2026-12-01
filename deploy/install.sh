@@ -53,7 +53,7 @@ fi
 # the user's workbook and reports in ~/fleet are kept
 if [ -d tools/fleet ]; then
     install -d -m 700 -o m4013pi -g m4013pi /home/m4013pi/fleet
-    install -m 755 -o m4013pi -g m4013pi tools/fleet/fleet.py tools/fleet/mkcper.py /home/m4013pi/fleet/
+    install -m 755 -o m4013pi -g m4013pi tools/fleet/fleet.py tools/fleet/mkcper.py tools/fleet/livetail.py /home/m4013pi/fleet/
     install -m 644 -o m4013pi -g m4013pi tools/fleet/CLAUDE.md /home/m4013pi/fleet/
     [ -e /home/m4013pi/CLAUDE.md ] || install -m 644 -o m4013pi -g m4013pi tools/fleet/home-CLAUDE.md /home/m4013pi/CLAUDE.md
 fi

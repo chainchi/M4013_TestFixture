@@ -127,6 +127,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
   <button class="sec" onclick="location.href='/system'">System</button>
   <button class="sec" onclick="location.href='/agent'">Agent</button>
   <button class="sec" onclick="location.href='/terminal'">Terminal</button>
+  <button class="sec" onclick="window.open('/desktop','pi-desktop')" title="The Pi's graphical desktop in a new tab">Desktop</button>
   <button class="sec" onclick="location.href='/fleet'">Fleet</button>
   <button class="sec" onclick="location.href='/camera'">Camera</button>
   <button class="sec" onclick="openSettings()">Settings</button>
@@ -212,6 +213,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <hr>
     <div class="row"><label>System disk</label>
       <button type="button" class="sec" onclick="openClone()">Clone to SD card…</button></div>
+    <div class="row"><label>AI access</label>
+      <button type="button" class="sec" onclick="openMcp()">MCP server…</button></div>
     <div class="row">
       <button type="button" onclick="saveSettings(false)">Save</button>
       <button type="button" onclick="saveSettings(true)">Save &amp; reboot</button>
@@ -236,6 +239,39 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <button type="button" class="danger" id="cGo" onclick="cloneStart()" disabled>Erase card and clone</button>
       <button type="button" class="sec" id="cStop" onclick="cloneCancel()" style="display:none">Stop</button>
       <button class="sec" value="cancel">Close</button></div>
+  </form>
+</dialog>
+<dialog id="mdlg">
+  <form method="dialog">
+    <h2>MCP server</h2>
+    <p class="mut" style="font-size:13px;margin-top:0">Lets other AI tools (Claude Code, Claude Desktop, Cursor, ...) use this bench:
+      status, I2C, UART consoles, Redfish, camera, fleet. Changes always wait for <b>Approve</b> on the <a href="/agent">AI agent</a> page.</p>
+    <div class="row"><label>Server</label>
+      <select id="mOn" onchange="mcpSave({enabled:this.value==='1'})"><option value="0">Off</option><option value="1">On</option></select></div>
+    <div class="row"><label>Changes</label>
+      <select id="mW" onchange="mcpSave({writes:this.value})"><option value="off">Off: read-only</option>
+        <option value="ask">Ask me each time</option></select></div>
+    <div class="row"><label>Shell</label>
+      <select id="mS" onchange="mcpSave({shell:this.value==='1'})"><option value="0">Off</option>
+        <option value="1">Ask me each time</option></select></div>
+    <div class="row"><label>Ask agent</label>
+      <select id="mA" onchange="mcpSave({agent:this.value==='1'})"><option value="0">Off</option>
+        <option value="1">On (uses the agent's model, max 20/hour)</option></select></div>
+    <div id="mOnly">
+      <div class="row"><label>URL</label><input id="mUrl" class="mono" readonly style="flex:1"></div>
+      <div class="row"><label>Token</label><input id="mTok" class="mono" type="password" readonly style="flex:1">
+        <button type="button" class="sec" onclick="const e=$('mTok');e.type=e.type==='password'?'text':'password'">Show</button>
+        <button type="button" class="sec" onclick="mcpCopy($('mTok').value)">Copy</button>
+        <button type="button" class="sec" onclick="if(confirm('Make a new token? Connected AI tools stop working until they get it.'))mcpSave({new_token:true})">New</button></div>
+      <div class="row"><label>Claude Code</label>
+        <button type="button" class="sec" onclick="mcpCopy(mcpCmd())">Copy setup command</button></div>
+      <p class="mut" style="font-size:12px">Through Cloudflare the AI tool also needs a Cloudflare Access <b>service token</b>
+        (Zero Trust → Access → Service credentials, then a <i>Service Auth</i> policy on this app). Add its two headers
+        <span class="mono">CF-Access-Client-Id</span> / <span class="mono">CF-Access-Client-Secret</span> to the command.</p>
+      <div id="mSess" style="font-size:13px"></div>
+      <div id="mRec" class="mono" style="font-size:11.5px;max-height:160px;overflow:auto"></div>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="sec" value="cancel">Close</button></div>
   </form>
 </dialog>
 <div id="toast"></div>
@@ -458,6 +494,32 @@ async function saveSettings(reboot){
   if(!r.ok) return;
   if(reboot){await api('/api/reboot',{});toast('rebooting...');}
   $('dlg').close(); refresh();
+}
+
+/* ---------- MCP server ---------- */
+let mTimer=null, mData=null;
+async function openMcp(){
+  $('dlg').close(); $('mTok').type='password'; $('mdlg').showModal(); await mcpLoad();
+  clearInterval(mTimer); mTimer=setInterval(()=>{ if($('mdlg').open) mcpLoad(); else clearInterval(mTimer); },3000);
+}
+async function mcpLoad(){
+  let d; try{ d=await api('/api/mcp'); }catch(e){ return; }
+  mData=d;
+  $('mOn').value=d.enabled?'1':'0'; $('mW').value=d.writes; $('mS').value=d.shell?'1':'0'; $('mA').value=d.agent?'1':'0';
+  $('mOnly').style.display=d.enabled?'':'none';
+  $('mUrl').value=location.origin+'/mcp'; $('mTok').value=d.token||'';
+  $('mSess').innerHTML=d.sessions.length?'<b>Connected:</b> '+d.sessions.map(s=>`${escH(s.client)} · ${s.calls} calls`).join('<br>')
+    :'<span class="mut">No AI tool connected yet.</span>';
+  $('mRec').innerHTML=d.recent.map(r=>`${escH(r.time.slice(11))} ${escH(r.tool)} → ${escH(r.result)} <span class="mut">${escH(r.client)}</span>`).join('<br>');
+}
+async function mcpSave(body){ await api('/api/mcp',body); await mcpLoad(); }
+function mcpCmd(){
+  return `claude mcp add --transport http pi-tester ${location.origin}/mcp --header "Authorization: Bearer ${mData.token}"`
+    + (location.hostname.endsWith('.dona-anna.com')?' --header "CF-Access-Client-Id: <id>" --header "CF-Access-Client-Secret: <secret>"':'');
+}
+async function mcpCopy(s){
+  try{ await navigator.clipboard.writeText(s); toast('Copied'); }
+  catch(e){ prompt('Copy this:', s); }
 }
 
 /* ---------- system clone ---------- */

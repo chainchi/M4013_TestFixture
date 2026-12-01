@@ -14,6 +14,11 @@ form: add / edit / delete); the list is `~/fleet/systems.json`. Use
 | `~/fleet/fleet.py note NAME 'TEXT'` | write your conclusion to the system's Summary |
 | `~/fleet/fleet.py hmc-probe NAME` | BMC row: is its HMC alive (ping) and answering Redfish (one GET), shown on the page |
 | `~/fleet/fleet.py forget NAME` | forget a replaced system's host key |
+| `~/fleet/livetail.py NAME PATH` | follow a log on a system live (tail -F, read-only); run it in its own tmux window, e.g. `tmux new-window -t shared -n live '~/fleet/livetail.py SW_HOST1 /root/x.log'` |
+
+`--sudo` types the system's **Sudo password** field (set by the user on /fleet when sudo wants a
+different password than the login one, e.g. SW_BMC1), else its entry in the older
+`~/fleet/sudo_pw.json` (mode 600, never open/print it), else the Password field.
 
 Reports: `~/fleet/reports/<name>/latest.txt` (newest) and earlier
 `<date>-<time>.txt` files, `latest.json`, and `raw/` (full outputs, e.g.
@@ -24,6 +29,8 @@ Reports: `~/fleet/reports/<name>/latest.txt` (newest) and earlier
 - **Access** `ssh` (default) or `console`: on `console` systems SSH lands on a
   serial-console shell; fleet.py types each command slowly and cuts the output
   out between markers. Expect minutes per system. Default Timeout 300 s per command.
+  A console that shows `login:` is logged in by fleet.py with the row's Console
+  user/password (set by the user on /fleet), and logged out again at the end.
 - **Profile** `linux` (default), `gpu-vera` (adds nvidia-smi, NVLink, driver
   versions, Xid/GSP/AER/hardware-error kernel logs, PCIe link, NIC, MCTP, boot
   clock, and saves `raw/hwerr.txt` / `raw/hwerr_prev.txt`), `bmc-openbmc`
@@ -72,8 +79,11 @@ logs, HMC event logs) and do not start extra tests unless asked.
 - UNREACHABLE / AUTH FAILED rows: report them, don't guess passwords or ports.
 - HOST KEY CHANGED: ask the user whether the system was replaced before
   running `fleet.py forget`.
-- CONSOLE LOGIN: the console shows a login prompt. Never type credentials
-  into a console; tell the user.
+- CONSOLE LOGIN: the console shows a login prompt and the row has no Console
+  user/password: tell the user (they fill those in on /fleet, or log in there).
+  When they are set, fleet.py itself types the row's own Console user/password
+  once; CONSOLE AUTH FAILED means the console refused them: tell the user, do not
+  retry. **You** never type, print or guess credentials, on a console or anywhere.
 
 ## GPU servers (Profile gpu-vera / bmc-openbmc)
 
@@ -81,7 +91,8 @@ logs, HMC event logs) and do not start extra tests unless asked.
   change, driver install/removal, GPU reset, or BMC/HMC reboot without the
   user's explicit OK per system and per command.
 - Console-access hosts: always go through `fleet.py run/collect` (one command
-  at a time, waits for the end marker); never type credentials into a console.
+  at a time, waits for the end marker); only fleet.py logs in to a console, with
+  the row's Console user/password; never type credentials into a console yourself.
 - Always confirm GPU health on the host (nvidia-smi, kern_gpu) before calling a
   GPU bad. BMC/HMC GPU telemetry null while nvidia-smi on the host is healthy
   points at the telemetry path (HMC / SMA / sensor), not a dead GPU.
